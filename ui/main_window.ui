@@ -305,15 +305,8 @@
        </widget>
       </item>
       <item>
-       <widget class="QPushButton" name="btnPause">
-        <property name="text"><string>⏸ Pausar</string></property>
-        <property name="minimumHeight"><number>36</number></property>
-        <property name="enabled"><bool>false</bool></property>
-       </widget>
-      </item>
-      <item>
        <widget class="QPushButton" name="btnCancel">
-        <property name="text"><string>⏹ Cancelar</string></property>
+        <property name="text"><string>✕ Cancelar</string></property>
         <property name="minimumHeight"><number>36</number></property>
         <property name="enabled"><bool>false</bool></property>
        </widget>
@@ -326,7 +319,13 @@
       </item>
       <item>
        <widget class="QPushButton" name="btnExportLogs">
-        <property name="text"><string>Exportar Logs</string></property>
+        <property name="text"><string>↓ Exportar Logs</string></property>
+        <property name="minimumHeight"><number>36</number></property>
+       </widget>
+      </item>
+      <item>
+       <widget class="QPushButton" name="btnClearLog">
+        <property name="text"><string>↻ Limpar Log</string></property>
         <property name="minimumHeight"><number>36</number></property>
        </widget>
       </item>

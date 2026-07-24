@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import csv
+import html
 import io
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -18,6 +20,7 @@ from services.power import desligar_computador
 from controllers.migration_manager import MigrationManager
 from controllers.profile_manager_dialog import ProfileManagerDialog
 from controllers.account_dialog import AccountDialog
+from controllers.selector_button import promover_combo_para_selector
 
 # UI compilada com: pyuic6 ui/main_window.ui -o controllers/ui_main_window.py
 # (evita depender do uic.loadUi() dinâmico em runtime)
@@ -33,11 +36,34 @@ COR_REAGENDADO = QColor("#fff6d5")
 COR_CONCLUIDO = QColor("#e2f7e2")
 COR_PADRAO = QColor("#ffffff")
 
+# Ícone + cor por nível, usados para destacar o log geral (em vez de um bloco
+# de texto uniforme e confuso, cada linha sinaliza visualmente o que é).
+_ICONES_NIVEL = {
+    "erro": "⚠️",
+    "aviso": "🔶",
+    "sucesso": "✅",
+    "info": "ℹ️",
+}
+_CORES_NIVEL = {
+    "erro": "#c0392b",
+    "aviso": "#b8860b",
+    "sucesso": "#1e8449",
+    "info": "#34495e",
+}
+_PADRAO_PALAVRAS_DE_ALERTA = re.compile(r"error|fail|denied|refused|timeout", re.IGNORECASE)
+
 
 class MainWindow(QMainWindow, Ui_MainWindow):
     def __init__(self):
         super().__init__()
         self.setupUi(self)
+
+        # Substitui os comboboxes por botões-com-janela-de-seleção: elimina
+        # o bug de popup preso na tela (ver controllers/selector_button.py).
+        self.comboOrigin = promover_combo_para_selector(self.comboOrigin, "Servidor de Origem")
+        self.comboDest = promover_combo_para_selector(self.comboDest, "Servidor de Destino")
+        self.comboRetryDelay = promover_combo_para_selector(self.comboRetryDelay, "Intervalo de Nova Tentativa")
+        self.comboErrorAccount = promover_combo_para_selector(self.comboErrorAccount, "Filtrar Erros por Conta")
 
         self.profile_manager = ProfileManager()
         self.settings = Settings()
@@ -96,10 +122,10 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self.btnRemoveAccount.clicked.connect(self._remover_contas_selecionadas)
 
         self.btnStart.clicked.connect(self._botao_iniciar_clicado)
-        self.btnPause.clicked.connect(self._pausar_migracao)
         self.btnCancel.clicked.connect(self._cancelar_migracao)
 
         self.btnExportLogs.clicked.connect(self._exportar_logs)
+        self.btnClearLog.clicked.connect(self._limpar_log_geral)
         self.actionExportarLogs.triggered.connect(self._exportar_logs)
         self.actionExportarPerfis.triggered.connect(self._exportar_perfis)
 
@@ -178,7 +204,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         for rotulo, perfil in (("Origem", origem), ("Destino", destino)):
             ok, msg = test_connection(perfil)
             resultados.append(f"{rotulo} ({perfil.nome}): {'OK' if ok else 'FALHOU'} — {msg}")
-            self._log_geral(resultados[-1])
+            self._log_geral(resultados[-1], "sucesso" if ok else "erro")
 
         QMessageBox.information(self, "Resultado do teste de conexão", "\n\n".join(resultados))
 
@@ -408,18 +434,11 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self.migration_manager.iniciar()
 
         self.btnStart.setEnabled(False)
-        self.btnPause.setEnabled(True)
         self.btnCancel.setEnabled(True)
         self._log_geral(
             f"Migração iniciada por {self._operador_atual()}: "
             f"{origem.nome} → {destino.nome} ({len(self.accounts)} contas)."
         )
-
-    def _pausar_migracao(self) -> None:
-        self.migration_manager.pausar()
-        self.btnPause.setEnabled(False)
-        self.btnStart.setEnabled(True)
-        self._log_geral(f"Migração pausada por {self._operador_atual()}. Contas em execução serão concluídas.")
 
     def _cancelar_migracao(self) -> None:
         if self._timer_agendamento and self._timer_agendamento.isActive():
@@ -427,19 +446,17 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             self.labelScheduleStatus.setText("")
             self.checkSchedule.setChecked(False)
             self.checkSchedule.setEnabled(True)
-            self._log_geral(f"Agendamento cancelado por {self._operador_atual()}.")
+            self._log_geral(f"Agendamento cancelado por {self._operador_atual()}.", "aviso")
 
         self.migration_manager.cancelar()
         self.btnStart.setEnabled(True)
-        self.btnPause.setEnabled(False)
         self.btnCancel.setEnabled(False)
-        self._log_geral(f"Migração cancelada por {self._operador_atual()}.")
+        self._log_geral(f"Migração cancelada por {self._operador_atual()}.", "aviso")
 
     def _on_all_finished(self) -> None:
         self.btnStart.setEnabled(True)
-        self.btnPause.setEnabled(False)
         self.btnCancel.setEnabled(False)
-        self._log_geral(f"Migração concluída (encerrada com sessão de {self._operador_atual()}).")
+        self._log_geral(f"Migração concluída (encerrada com sessão de {self._operador_atual()}).", "sucesso")
 
         if self.checkShutdownAfter.isChecked():
             self._confirmar_e_desligar()
@@ -453,10 +470,10 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             defaultButton=QMessageBox.StandardButton.No,
         )
         if resposta != QMessageBox.StandardButton.Yes:
-            self._log_geral("Desligamento automático cancelado pelo usuário.")
+            self._log_geral("Desligamento automático cancelado pelo usuário.", "aviso")
             return
 
-        self._log_geral("Desligando o computador em 30 segundos...")
+        self._log_geral("Desligando o computador em 30 segundos...", "aviso")
         QTimer.singleShot(30_000, self._executar_desligamento)
 
     def _executar_desligamento(self) -> None:
@@ -494,21 +511,41 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         if linha is not None:
             self.tableAccounts.setItem(linha, COL_VELOCIDADE, QTableWidgetItem(speed))
 
+    def _formatar_linha_log(self, mensagem: str, nivel: str = "info") -> str:
+        """Monta uma linha de log em HTML com ícone e cor de acordo com o nível
+        (erro/aviso/sucesso/info), para o log geral não ser um bloco de texto
+        uniforme e confuso de se escanear rapidamente."""
+        icone = _ICONES_NIVEL.get(nivel, _ICONES_NIVEL["info"])
+        cor = _CORES_NIVEL.get(nivel, _CORES_NIVEL["info"])
+        texto_seguro = html.escape(mensagem)
+        return f'<span style="color:{cor};">{icone} {texto_seguro}</span>'
+
+    def _limpar_log_geral(self) -> None:
+        resposta = QMessageBox.question(
+            self, "Limpar log",
+            "Isso apaga o log geral exibido na tela (não afeta nenhum arquivo "
+            "já exportado). Deseja continuar?",
+        )
+        if resposta == QMessageBox.StandardButton.Yes:
+            self.textGeneralLog.clear()
+
     def _on_account_error(self, email: str, motivo: str) -> None:
         linha = self._linha_da_conta(email)
         if linha is not None:
             self.tableAccounts.setItem(linha, COL_MOTIVO, QTableWidgetItem(motivo))
 
         carimbo = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
-        mensagem = f"[{carimbo}] [{self._operador_atual()}] [{email}] ⚠ ERRO: {motivo}"
-        self.textGeneralLog.appendPlainText(mensagem)
+        mensagem = f"[{carimbo}] [{self._operador_atual()}] [{email}] ERRO: {motivo}"
+        self.textGeneralLog.appendHtml(self._formatar_linha_log(mensagem, "erro"))
         self._erros.append((email, carimbo, motivo))
         self._atualizar_filtro_erros()
         self.tabLogs.setTabText(self.tabLogs.indexOf(self.tabErrorLog), f"Erros ({len(self._erros)})")
 
     def _on_account_log(self, email: str, line: str) -> None:
         carimbo = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
-        self.textGeneralLog.appendPlainText(f"[{carimbo}] [{self._operador_atual()}] [{email}] {line}")
+        mensagem = f"[{carimbo}] [{self._operador_atual()}] [{email}] {line}"
+        nivel = "aviso" if _PADRAO_PALAVRAS_DE_ALERTA.search(line) else "info"
+        self.textGeneralLog.appendHtml(self._formatar_linha_log(mensagem, nivel))
 
         conta = next((c for c in self.accounts if c.email == email), None)
         if conta:
@@ -529,9 +566,9 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         conta = next((c for c in self.accounts if c.email == email), None)
         self.textAccountLog.setPlainText(conta.log if conta else "")
 
-    def _log_geral(self, mensagem: str) -> None:
+    def _log_geral(self, mensagem: str, nivel: str = "info") -> None:
         carimbo = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
-        self.textGeneralLog.appendPlainText(f"[{carimbo}] {mensagem}")
+        self.textGeneralLog.appendHtml(self._formatar_linha_log(f"[{carimbo}] {mensagem}", nivel))
 
     def _renderizar_erros(self) -> None:
         email = self.comboErrorAccount.currentData()

@@ -9,6 +9,7 @@ from PyQt6.QtWidgets import QDialog, QColorDialog, QMessageBox
 
 from models.profile import Profile
 from services.imapsync import test_connection
+from controllers.selector_button import promover_combo_para_selector
 
 UI_PATH = Path(__file__).resolve().parent.parent / "ui" / "profile_dialog.ui"
 
@@ -17,6 +18,8 @@ class ProfileDialog(QDialog):
     def __init__(self, profile: Profile | None = None, parent=None):
         super().__init__(parent)
         uic.loadUi(str(UI_PATH), self)
+
+        self.comboAuthType = promover_combo_para_selector(self.comboAuthType, "Tipo de Autenticação")
 
         self.profile = profile or Profile()
         self._cor_atual = self.profile.cor
